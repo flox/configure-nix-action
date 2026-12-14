@@ -34,7 +34,7 @@ jobs:
 
 
       - name: "Install Nix"
-        uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b # v31
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v31
 
 
       - name: "Install Dependencies"
@@ -48,7 +48,7 @@ jobs:
         run: git status
 
       - name: "Commit changes"
-        uses: stefanzweifel/git-auto-commit-action@d0b01107b5db882071f96de5dd4b54961ea93f4c # v7.2.1
+        uses: stefanzweifel/git-auto-commit-action@ba8f12b1ba51822476f48735ae8e6308bd9f8be6 # v7.3.1
 
         with:
           file_pattern: "dist/index.js badges/coverage.svg"
