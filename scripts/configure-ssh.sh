@@ -56,6 +56,10 @@ if [ -n "$INPUT_SSH_AUTH_SOCK" ]; then
   SSH_AUTH_SOCK="$INPUT_SSH_AUTH_SOCK"
 fi
 
+# Create the file before the agent starts, so tail -f below always finds it.
+# The agent's own redirect runs in the background, and a tail that gets there
+# first exits, leaving SSH_AUTH_SOCK unset.
+: > .ssh-agent-out
 nohup ssh-agent -D > .ssh-agent-out &
 eval "$( (tail -f .ssh-agent-out &) | sed '/echo Agent pid/ q')"
 
