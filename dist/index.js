@@ -72223,6 +72223,97 @@ which.sync = whichSync
 
 /***/ }),
 
+/***/ 320:
+/***/ ((module, __unused_webpack_exports, __nccwpck_require__) => {
+
+const fs = __nccwpck_require__(9896)
+const path = __nccwpck_require__(6928)
+
+// Nix stores each git fetcher cache (`gitv3/<hash>`) and its tarball cache as a
+// bare git repository under its cache directory.
+function isBareGitRepository(dir) {
+  return (
+    fs.existsSync(path.join(dir, 'HEAD')) &&
+    fs
+      .statSync(path.join(dir, 'objects'), { throwIfNoEntry: false })
+      ?.isDirectory() === true
+  )
+}
+
+// Returns the nearest directory above `file`, and below `root`, that is a bare
+// git repository, or `undefined` when there is none.
+function enclosingRepository(file, root) {
+  for (
+    let dir = path.dirname(file);
+    dir.startsWith(root + path.sep);
+    dir = path.dirname(dir)
+  ) {
+    if (isBareGitRepository(dir)) {
+      return dir
+    }
+  }
+}
+
+// Returns the path of every regular file named `*.lock` under `root`. Symbolic
+// links are not followed, so every path returned is inside `root`, and a link
+// that points back up the tree cannot make the walk loop.
+function findLockFiles(root) {
+  const locks = []
+  const directories = [root]
+  while (directories.length > 0) {
+    const directory = directories.pop()
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      const entryPath = path.join(directory, entry.name)
+      if (entry.isDirectory()) {
+        directories.push(entryPath)
+      } else if (entry.isFile() && entry.name.endsWith('.lock')) {
+        locks.push(entryPath)
+      }
+    }
+  }
+  return locks
+}
+
+// Deletes every git repository under `cacheDir` that contains a git lock file,
+// and returns each deleted repository with the lock files found in it.
+//
+// A lock file means git was writing to the repository when the cache was
+// saved, so the saved copy may be inconsistent, and deleting only the lock
+// would leave that copy in place. Nix creates a deleted repository again when
+// it next fetches from that repository.
+//
+// Lock files outside a git repository are left alone. Nix's own fetch locks are
+// files beside the repositories, locked with `flock`, and that lock ends when
+// the Nix process exits, so a leftover file does not block a later fetch.
+function removeGitRepositoriesWithLocks(cacheDir) {
+  const root = path.resolve(cacheDir)
+  if (!fs.existsSync(root)) {
+    return []
+  }
+
+  const locksByRepository = new Map()
+  for (const lock of findLockFiles(root)) {
+    const repository = enclosingRepository(lock, root)
+    if (repository) {
+      const locks = locksByRepository.get(repository) ?? []
+      locks.push(path.relative(repository, lock))
+      locksByRepository.set(repository, locks)
+    }
+  }
+
+  const removed = []
+  for (const [repository, locks] of locksByRepository) {
+    fs.rmSync(repository, { recursive: true, force: true })
+    removed.push({ repository, locks })
+  }
+  return removed
+}
+
+module.exports = { removeGitRepositoriesWithLocks }
+
+
+/***/ }),
+
 /***/ 7936:
 /***/ ((__unused_webpack_module, __webpack_exports__, __nccwpck_require__) => {
 
@@ -72234,6 +72325,7 @@ __nccwpck_require__.r(__webpack_exports__);
 const cache = __nccwpck_require__(5116)
 const core = __nccwpck_require__(7484)
 const exec = __nccwpck_require__(5236)
+const gitLocks = __nccwpck_require__(320)
 const utils = __nccwpck_require__(5804)
 const which = __nccwpck_require__(1189)
 
@@ -72322,6 +72414,28 @@ async function run() {
     utils.GH_CACHE_KEY,
     utils.GH_CACHE_RESTORE_KEYS.slice()
   )
+  if (cacheKey) {
+    core.info(`Restored the cache saved under key ${cacheKey}`)
+  }
+  core.endGroup()
+
+  // The cleanup runs whether or not a cache was restored: a restore that fails
+  // partway through extraction does not return a key, but the extracted files
+  // stay on disk.
+  core.startGroup('Remove Git Repositories Left Locked in Nix Cache')
+  try {
+    const removed = gitLocks.removeGitRepositoriesWithLocks(utils.NIX_CACHE_DIR)
+    for (const { repository, locks } of removed) {
+      core.info(`Removed ${repository}, which contained ${locks.join(', ')}`)
+    }
+    if (removed.length === 0) {
+      core.info(`No git lock files found under ${utils.NIX_CACHE_DIR}`)
+    }
+  } catch (error) {
+    core.warning(
+      `Could not remove git repositories with lock files: ${error.message}`
+    )
+  }
   core.endGroup()
 }
 
@@ -72372,11 +72486,13 @@ __nccwpck_require__.r(__webpack_exports__);
 /* harmony export */   GH_CACHE_KEY: () => (/* binding */ GH_CACHE_KEY),
 /* harmony export */   GH_CACHE_PATHS: () => (/* binding */ GH_CACHE_PATHS),
 /* harmony export */   GH_CACHE_RESTORE_KEYS: () => (/* binding */ GH_CACHE_RESTORE_KEYS),
+/* harmony export */   NIX_CACHE_DIR: () => (/* binding */ NIX_CACHE_DIR),
 /* harmony export */   SCRIPTS: () => (/* binding */ SCRIPTS),
 /* harmony export */   exportVariableFromInput: () => (/* binding */ exportVariableFromInput),
 /* harmony export */   scriptPath: () => (/* binding */ scriptPath)
 /* harmony export */ });
 const core = __nccwpck_require__(7484)
+const os = __nccwpck_require__(857)
 const path = __nccwpck_require__(6928)
 const which = __nccwpck_require__(1189)
 const md5 = __nccwpck_require__(2296)
@@ -72389,7 +72505,12 @@ const ghJobId = process.env.GITHUB_JOB
 
 const GH_CACHE_KEY = `nix-cache-${ghWorkflowHash}-${ghRunnerHash}-${ghJobId}`
 
+// `@actions/cache` hashes these paths, as written, into the version of every
+// cache it saves, so changing them stops existing caches from matching.
 const GH_CACHE_PATHS = ['~/.cache/nix']
+// The cache directory as an absolute path: `@actions/cache` expands the leading
+// `~` of `GH_CACHE_PATHS[0]` to `os.homedir()`.
+const NIX_CACHE_DIR = path.join(os.homedir(), GH_CACHE_PATHS[0].slice(1))
 const GH_CACHE_RESTORE_KEYS = [
   `nix-cache-${ghWorkflowHash}-${ghRunnerHash}-`,
   `nix-cache-${ghWorkflowHash}-`,
