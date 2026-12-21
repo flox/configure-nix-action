@@ -1,6 +1,7 @@
 const cache = require('@actions/cache')
 const core = require('@actions/core')
 const exec = require('@actions/exec')
+const gitLocks = require('./git-locks')
 const utils = require('./utils')
 const which = require('which')
 
@@ -89,5 +90,27 @@ export async function run() {
     utils.GH_CACHE_KEY,
     utils.GH_CACHE_RESTORE_KEYS.slice()
   )
+  if (cacheKey) {
+    core.info(`Restored the cache saved under key ${cacheKey}`)
+  }
+  core.endGroup()
+
+  // The cleanup runs whether or not a cache was restored: a restore that fails
+  // partway through extraction does not return a key, but the extracted files
+  // stay on disk.
+  core.startGroup('Remove Git Repositories Left Locked in Nix Cache')
+  try {
+    const removed = gitLocks.removeGitRepositoriesWithLocks(utils.NIX_CACHE_DIR)
+    for (const { repository, locks } of removed) {
+      core.info(`Removed ${repository}, which contained ${locks.join(', ')}`)
+    }
+    if (removed.length === 0) {
+      core.info(`No git lock files found under ${utils.NIX_CACHE_DIR}`)
+    }
+  } catch (error) {
+    core.warning(
+      `Could not remove git repositories with lock files: ${error.message}`
+    )
+  }
   core.endGroup()
 }
